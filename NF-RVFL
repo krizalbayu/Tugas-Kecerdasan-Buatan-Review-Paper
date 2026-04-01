@@ -1,0 +1,188 @@
+let points = [];
+let n_fuzzy_rules = 10; // "N" di MATLAB
+let n_hidden = 20;      // "L" di MATLAB
+let centers = [];
+let beta = null;
+let trained = false;
+
+function setup() {
+  createCanvas(700, 450);
+  
+  // UI Buttons
+  let btnTrain = createButton('TRAIN NF-RVFL');
+  btnTrain.position(20, 470);
+  btnTrain.mousePressed(trainModel);
+  
+  let btnReset = createButton('RESET DATA');
+  btnReset.position(150, 470);
+  btnReset.mousePressed(() => { points = []; trained = false; });
+}
+
+function draw() {
+  background(255);
+  drawGrid();
+
+  // Tampilkan titik data yang dibuat user (Input & Target)
+  for (let p of points) {
+    fill(0, 102, 204);
+    noStroke();
+    ellipse(p.x, p.y, 10, 10);
+  }
+
+  // Jika sudah ditraining, gambar prediksi model
+  if (trained && beta) {
+    drawPredictionCurve();
+    drawFuzzyCenters();
+  }
+
+  // Instruksi
+  fill(50);
+  noStroke();
+  textSize(14);
+  text("1. Klik di area putih untuk membuat pola data (Regresi)", 20, 30);
+  text("2. Klik 'TRAIN NF-RVFL' untuk melihat keajaiban Pseudo-inverse", 20, 50);
+}
+
+function mousePressed() {
+  if (mouseX > 0 && mouseX < width && mouseY > 0 && mouseY < height) {
+    points.push(createVector(mouseX, mouseY));
+    trained = false;
+  }
+}
+
+// --- CORE LOGIC: NF-RVFL ---
+function trainModel() {
+  if (points.length < n_fuzzy_rules + 5) {
+    alert("Tambahkan titik data lebih banyak dulu!");
+    return;
+  }
+
+  // A. Clustering: Ambil pusat aturan fuzzy (Sederhana: Random dari data)
+  centers = [];
+  let tempPoints = [...points];
+  for (let i = 0; i < n_fuzzy_rules; i++) {
+    let idx = floor(random(tempPoints.length));
+    centers.push(tempPoints[idx].x);
+    tempPoints.splice(idx, 1);
+  }
+
+  // B. Susun Matriks M (Gabungan Fuzzy + Hidden + Direct)
+  let M = [];
+  let T = []; // Target (Y)
+  let sigma = 60; // Spread Gaussian
+
+  for (let p of points) {
+    let row = [];
+    
+    // 1. Fuzzy Layer (Antecedent)
+    let mfs = [];
+    let sumMF = 0;
+    for (let c of centers) {
+      let val = exp(-pow(p.x - c, 2) / (2 * pow(sigma, 2)));
+      mfs.push(val);
+      sumMF += val;
+    }
+    
+    // Normalisasi & Masukkan ke baris M
+    for (let val of mfs) {
+      row.push(val / (sumMF + 0.0001)); 
+    }
+
+    // 2. Direct Link (Original Input)
+    row.push(p.x / width); 
+    row.push(1); // Bias
+    
+    M.push(row);
+    T.push([p.y]);
+  }
+
+  // C. Solving M * beta = T (Moore-Penrose Pseudo-inverse)
+  // Rumus: beta = (M^T * M)^-1 * M^T * T
+  beta = solveLinearSystem(M, T);
+  trained = true;
+}
+
+function predict(x) {
+  let sigma = 60;
+  let mfs = [];
+  let sumMF = 0;
+  for (let c of centers) {
+    let val = exp(-pow(x - c, 2) / (2 * pow(sigma, 2)));
+    mfs.push(val);
+    sumMF += val;
+  }
+  
+  let result = 0;
+  // Kontribusi Fuzzy
+  for (let i = 0; i < n_fuzzy_rules; i++) {
+    result += (mfs[i] / (sumMF + 0.0001)) * beta[i][0];
+  }
+  // Kontribusi Direct Link & Bias
+  result += (x / width) * beta[n_fuzzy_rules][0];
+  result += beta[n_fuzzy_rules + 1][0];
+  
+  return result;
+}
+
+// --- UI HELPERS ---
+function drawPredictionCurve() {
+  stroke(255, 50, 50);
+  strokeWeight(3);
+  noFill();
+  beginShape();
+  for (let x = 0; x <= width; x += 5) {
+    vertex(x, predict(x));
+  }
+  endShape();
+}
+
+function drawFuzzyCenters() {
+  for (let c of centers) {
+    fill(255, 150, 0, 100);
+    noStroke();
+    ellipse(c, height - 20, 15, 15); // Indikator center di bawah
+  }
+}
+
+function drawGrid() {
+  stroke(240);
+  for(let i=0; i<width; i+=50) line(i,0,i,height);
+  for(let i=0; i<height; i+=50) line(0,i,width,i);
+}
+
+// --- MATH UTILS (Penerjemah Aljabar MATLAB) ---
+function solveLinearSystem(M, T) {
+  let MT = transpose(M);
+  let MTM = multiply(MT, M);
+  
+  // Regularisasi (Ridge) agar matriks bisa diinversi (Parameter C di MATLAB)
+  for(let i=0; i<MTM.length; i++) MTM[i][i] += 0.001; 
+  
+  let invMTM = invert(MTM);
+  let MTT = multiply(MT, T);
+  return multiply(invMTM, MTT);
+}
+
+function transpose(A) { return A[0].map((_, c) => A.map(r => r[c])); }
+function multiply(A, B) {
+  let res = Array(A.length).fill(0).map(() => Array(B[0].length).fill(0));
+  for (let i = 0; i < A.length; i++)
+    for (let j = 0; j < B[0].length; j++)
+      for (let k = 0; k < B.length; k++) res[i][j] += A[i][k] * B[k][j];
+  return res;
+}
+function invert(M) {
+  let n = M.length;
+  let I = Array(n).fill(0).map((_, i) => Array(n).fill(0).map((_, j) => i === j ? 1 : 0));
+  for (let i = 0; i < n; i++) {
+    let p = M[i][i];
+    for (let j = 0; j < n; j++) { M[i][j] /= p; I[i][j] /= p; }
+    for (let k = 0; k < n; k++) {
+      if (k !== i) {
+        let f = M[k][i];
+        for (let j = 0; j < n; j++) { M[k][j] -= f * M[i][j]; I[k][j] -= f * I[i][j]; }
+      }
+    }
+  }
+  return I;
+}
